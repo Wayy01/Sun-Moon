@@ -14,6 +14,8 @@ A two-player platform adventure for desktop and mobile browsers. Change the time
 | Sun | A / D | W | S calls day |
 | Moon | ← / → | ↑ | ↓ calls night |
 
+Walking into your partner stops you side by side. Jump over each other to switch places.
+
 Both keyboard layouts work for your own character online. On one shared keyboard, each layout controls its respective character. **R** restarts the level, **Esc** pauses, **F** toggles full screen, **M** toggles sound and **H** opens help.
 
 On a phone, use the left thumb for movement and the right thumb for jumping or changing phase. Hold jump for more height. Landscape shows the full level. Portrait follows your character, with an overview button at the top right. When playing locally on a phone, tap the hero name between the controls to swap characters. Invite a second device for simultaneous play.

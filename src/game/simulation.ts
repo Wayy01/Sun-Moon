@@ -21,6 +21,8 @@ const JUMP = 756
 const GRAVITY = 1935
 const FALL = 930
 const GLIDE = 125
+// The characters' round bodies are wider than their forgiving terrain hitboxes.
+const SIDE_GAP = 46
 
 interface Block extends Rect {
   oneWay?: boolean
@@ -338,7 +340,7 @@ export class Simulation {
     }
   }
 
-  private movePlayer(p: Player, input: Controls) {
+  private preparePlayer(p: Player, input: Controls) {
     const direction = Number(!!input.right) - Number(!!input.left)
     if (direction) p.facing = direction > 0 ? 1 : -1
     const accel = p.grounded ? (direction ? 3100 : 3600) : direction ? 2050 : 1250
@@ -356,6 +358,9 @@ export class Simulation {
     if (!input.jump && p.vy < -335) p.vy = -335
     p.gliding = !!input.jump && !p.grounded && p.vy >= 0 && this.level.world >= 2
     p.vy = Math.min(p.vy + GRAVITY * STEP, p.gliding ? GLIDE : FALL)
+  }
+
+  private movePlayer(p: Player) {
     this.moveX(p, p.vx * STEP, undefined, p.grounded)
     const airborne = !p.grounded
     const speed = p.vy
@@ -363,6 +368,46 @@ export class Simulation {
     if (p.grounded) {
       p.gliding = p.doubleJumped = false
       if (airborne && speed >= 100) this.emit('land', p, p.hero)
+    }
+  }
+
+  private movePlayers(inputs: Inputs) {
+    const { sun, moon } = this.state.players
+    this.preparePlayer(sun, inputs.sun ?? {})
+    this.preparePlayer(moon, inputs.moon ?? {})
+    // Airborne players can jump past each other. At an exact overlap after
+    // landing, either direction separates them, so allow both.
+    if (
+      !sun.grounded ||
+      !moon.grounded ||
+      Math.abs(sun.y - moon.y) >= HERO_H ||
+      Math.abs(sun.x - moon.x) < EPS
+    ) {
+      this.movePlayer(sun)
+      this.movePlayer(moon)
+      return
+    }
+
+    // Only limit steps toward each other. Never push an idle partner, even if
+    // a jump or a checkpoint left less than the usual distance between them.
+    const left = sun.x <= moon.x ? sun : moon
+    const right = left === sun ? moon : sun
+    const maxClosingSpeed = () => Math.max(0, right.x - left.x - SIDE_GAP) / STEP
+    if (left.vx > 0 && right.vx < 0) {
+      const fraction = Math.min(1, maxClosingSpeed() / (left.vx - right.vx))
+      left.vx *= fraction
+      right.vx *= fraction
+    }
+    // Move the leader first so the follower can match their actual step,
+    // including when the leader runs into a wall or pushes a crate.
+    if (right.vx >= 0) {
+      this.movePlayer(right)
+      left.vx = Math.min(left.vx, maxClosingSpeed())
+      this.movePlayer(left)
+    } else {
+      this.movePlayer(left)
+      right.vx = Math.max(right.vx, -maxClosingSpeed())
+      this.movePlayer(right)
     }
   }
 
@@ -460,7 +505,7 @@ export class Simulation {
         this.fall(c)
         if (y !== c.y) this.syncCrate(c, c.x, y)
       }
-      for (const hero of HEROES) this.movePlayer(s.players[hero], inputs[hero] ?? {})
+      this.movePlayers(inputs)
       if (!this.danger()) {
         this.switches()
         this.interact()

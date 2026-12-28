@@ -55,12 +55,15 @@ function play(level: Level, retry = false) {
   // decides which ledge we actually land on, including moving platforms.
   function go(x: number, jumping: boolean, hero?: Hero, second = 0, swap?: Phase) {
     const team: Hero[] = hero ? [hero] : ['sun', 'moon']
+    // Leave enough room to land side by side while travelling together.
+    const left = players.sun.x <= players.moon.x ? 'sun' : 'moon'
+    const target = (h: Hero) => (hero ? x : x + (h === left ? -24 : 24))
     for (let frame = 0; frame < 540 && !state.complete; frame++) {
       const input: Inputs = {}
       for (const h of team) {
         const p = players[h]
         const brake = p.grounded ? 3600 : 1250
-        const d = x - p.x - (p.vx * Math.abs(p.vx)) / (2 * brake)
+        const d = target(h) - p.x - (p.vx * Math.abs(p.vx)) / (2 * brake)
         input[h] = {
           left: d < -3,
           right: d > 3,
@@ -69,7 +72,7 @@ function play(level: Level, retry = false) {
       }
       if (swap && frame === 32) input[swap === 'day' ? 'sun' : 'moon']!.shift = true
       tick(input)
-      if (team.every((h) => players[h].grounded && Math.abs(x - players[h].x) <= 5)) {
+      if (team.every((h) => players[h].grounded && Math.abs(target(h) - players[h].x) <= 5)) {
         tick()
         return
       }
@@ -113,7 +116,7 @@ const routes: ((game: ReturnType<typeof play>) => void)[] = [
     walk(416)
     jump(601)
     jump(693, 'sun')
-    walk(603, 'sun')
+    jump(575, 'sun')
     shift('night')
     for (const hero of ['moon', 'sun'] as const) {
       walk(770, hero)
@@ -208,7 +211,8 @@ const routes: ((game: ReturnType<typeof play>) => void)[] = [
     jump(1018)
     shift('night')
     for (const hero of ['moon', 'sun'] as const) {
-      walk(866, hero)
+      if (hero === 'moon') jump(866, hero)
+      else walk(866, hero)
       jump(528, hero)
     }
     jump(198)
@@ -244,7 +248,8 @@ const routes: ((game: ReturnType<typeof play>) => void)[] = [
     jump(1257, 'sun')
     shift('day')
     jump(1250, 'moon')
-    walk(1408)
+    walk(1395)
+    walk(1395, 'moon')
     walk(1320)
   },
   ({ walk, jump, double, wait, shift }) => {
@@ -257,7 +262,7 @@ const routes: ((game: ReturnType<typeof play>) => void)[] = [
     wait(1, 0.47)
     double(153)
     double(722, 'sun')
-    double(711, 'moon')
+    double(669, 'moon')
     jump(1329)
   },
   ({ walk, jump, double, wait, shift, beacon }) => {
@@ -276,7 +281,8 @@ const routes: ((game: ReturnType<typeof play>) => void)[] = [
     jump(210, 'moon')
     jump(670, 'moon')
     double(1304, 'moon')
-    walk(1338, 'sun')
+    walk(1355, 'moon')
+    walk(1300, 'sun')
   },
 ]
 

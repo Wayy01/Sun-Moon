@@ -139,6 +139,75 @@ describe('movement', () => {
   })
 })
 
+describe('walking into a teammate', () => {
+  it('stops at contact from either side without pushing the other hero off a ledge', () => {
+    for (const fromLeft of [true, false]) {
+      const sim = game({ platforms: [{ ...floor, x: 50, w: 100 }] })
+      const { sun, moon } = sim.state.players
+      const mover = fromLeft ? moon : sun
+      const partner = fromLeft ? sun : moon
+      const start = partner.x
+      const keys = fromLeft ? { moon: { right: true } } : { sun: { left: true } }
+      for (let i = 0; i < 180; i++) {
+        const prev = mover.x
+        sim.step(keys)
+        expect(Math.abs(mover.x - prev)).toBeLessThanOrEqual(310 * STEP + 1e-6)
+        expect(partner.x).toBe(start)
+        expect(sun.x - moon.x).toBeGreaterThanOrEqual(HERO_W)
+      }
+      expect(sun.x - moon.x).toBeCloseTo(46)
+      expect(mover.vx).toBeCloseTo(0)
+      expect(sim.state.deaths).toBe(0)
+    }
+  })
+
+  it('shares the last step evenly head-on and allows an immediate retreat', () => {
+    const sim = game()
+    const { sun, moon } = sim.state.players
+    run(sim, 120, { left: true }, { right: true })
+    expect(sun.x).toBeCloseTo(123)
+    expect(moon.x).toBeCloseTo(77)
+    run(sim, 1, { right: true }, { left: true })
+    expect(sun.x).toBeGreaterThan(123)
+    expect(moon.x).toBeLessThan(77)
+  })
+
+  it('lets a close follower run with the leader until both reach a wall', () => {
+    const sim = game({ platforms: [floor, { x: 350, y: 400, w: 30, h: 100 }] })
+    const { sun, moon } = sim.state.players
+    run(sim, 60, {}, { right: true })
+    run(sim, 30, { right: true }, { right: true })
+    expect(sun.vx).toBeCloseTo(310)
+    expect(moon.vx).toBeCloseTo(sun.vx)
+    run(sim, 90, { right: true }, { right: true })
+    expect(sun.x).toBe(350 - HERO_W / 2)
+    expect(sun.x - moon.x).toBeCloseTo(46)
+  })
+
+  it('allows jumping over a partner from contact and walking back up on the opposite side', () => {
+    const sim = game()
+    const { sun, moon } = sim.state.players
+    run(sim, 60, {}, { right: true })
+    run(sim, 120, {}, { right: true, jump: true })
+    expect(moon.grounded).toBe(true)
+    expect(moon.x).toBeGreaterThan(sun.x)
+    run(sim, 180, {}, { left: true })
+    expect(sun.x).toBe(150)
+    expect(moon.x - sun.x).toBeCloseTo(46)
+  })
+
+  it('does not eject overlapping players or trap one after landing together', () => {
+    const sim = game({ spawn: { sun: { x: 150, y: 500 }, moon: { x: 150, y: 500 } } })
+    const { sun, moon } = sim.state.players
+    run(sim, 15)
+    expect(sun.x).toBe(moon.x)
+    run(sim, 1, { right: true })
+    expect(sun.x).toBeGreaterThan(moon.x)
+    expect(sun.x - moon.x).toBeLessThan(1)
+    expect(moon.x).toBe(150)
+  })
+})
+
 describe('phase changes and moving surfaces', () => {
   it('gives each player their own phase and buffers a switch during cooldown', () => {
     const sim = game()

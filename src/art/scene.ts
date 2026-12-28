@@ -274,14 +274,13 @@ export class Scene {
     }
     const { sun, moon } = s.players
     const gap = Math.abs(sun.x - moon.x)
-    const push = Math.abs(sun.y - moon.y) < 45 ? Math.max(0, 43 - gap) * 0.49 : 0
     for (const kind of heroes) {
       const p = s.players[kind],
         off = this.offsets[kind]
       const fade = Math.exp(-dt * 19)
       off.x *= fade
       off.y *= fade
-      const x = p.x + off.x + (sun.x <= moon.x === (kind === 'sun') ? -push : push)
+      const x = p.x + off.x
       const y = p.y + off.y
       c.save()
       c.translate(x, y)
