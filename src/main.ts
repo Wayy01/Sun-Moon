@@ -156,7 +156,7 @@ function dismiss() {
   if (won && !menu && prior !== 'result' && prior !== 'finish') result()
 }
 function closeMenu() {
-  if (menu === 'invite' && !connected() && (guest() || room?.status === 'full')) {
+  if (menu === 'invite' && !connected() && (guest() || room?.status === 'occupied')) {
     leave()
     return
   }
@@ -283,6 +283,16 @@ function command(action: string) {
     invite()
     return
   }
+  if (action === 'join') {
+    if (room?.role === 'sun' && room.status === 'occupied') {
+      const id = room.id
+      room.close()
+      history.replaceState(null, '', '#join=' + id)
+      startRoom('moon', id)
+    }
+    room?.join()
+    return
+  }
   if (action === 'leave') {
     leave()
     return
@@ -372,21 +382,36 @@ function invite() {
   enter('invite')
   if (!room) startRoom('sun', code())
   const here = connected()
-  const info = here
-    ? 'Playing as ' + name(local())
-    : room?.status === 'full'
-      ? 'This room is full'
-      : room?.status === 'offline'
-        ? 'Reconnecting…'
-        : guest()
-          ? 'Waiting for Sun…'
-          : 'Waiting for Moon…'
+  const status = room!.status
+  if (status === 'invited' || status === 'occupied' || status === 'moved') {
+    const transfer = status === 'occupied' && guest()
+    const moved = status === 'moved'
+    const title = moved ? 'Moon moved' : transfer ? 'Moon is playing elsewhere' : 'Play together'
+    const detail = moved
+      ? 'Moon is now connected in another tab or on another device.'
+      : transfer
+        ? 'You can move Moon here. The other tab will disconnect and the level will continue.'
+        : 'Your partner plays as <strong class="sun">Sun</strong>. Join as <strong class="moon">Moon</strong> to play together.'
+    show(
+      title,
+      `<p>${detail}</p><div class="stack">
+        ${moved ? '' : btn('join', transfer ? 'Play here instead' : 'Join as Moon', 'Moon', true)}
+        ${btn('leave', 'Play locally', 'LogOut')}</div>`,
+      'Online co-op',
+      false,
+    )
+    return
+  }
+  const info =
+    status === 'offline' ? 'Reconnecting…' : guest() ? 'Connecting to Sun…' : 'Waiting for Moon…'
   const notice = guest()
-    ? 'Keep this tab open while Sun connects.'
+    ? status === 'offline'
+      ? 'Check that Sun still has the room open and that you have the latest link. We’ll keep trying.'
+      : 'Keep the game open on both devices while you connect.'
     : location.hostname === 'localhost' || location.hostname === '127.0.0.1'
       ? 'On this local server, use the same Wi-Fi.'
-      : 'Send this link to the other player or scan the code.'
-  if (!here && !guest() && room?.status !== 'full') {
+      : 'Send the link or scan the code, then tap Join as Moon.'
+  if (!here && !guest()) {
     show(
       'Invite a player',
       `<p>You play as <strong class="sun">Sun</strong>. Your partner joins as <strong class="moon">Moon</strong>.</p>
@@ -402,7 +427,7 @@ function invite() {
   } else {
     show(
       here ? 'Playing together' : info,
-      `<p>${here ? 'You are ' + name(local()) + '. Sun and Moon are connected.' : room?.status === 'full' ? 'Both characters already have a player.' : notice}</p>
+      `<p>${here ? 'You are ' + name(local()) + '. Sun and Moon are connected.' : notice}</p>
       <div class="stack">${here ? btn('close', 'Back to game', 'Play', true) : ''}${btn('leave', here ? 'Leave room' : 'Play locally', 'LogOut')}</div>`,
       'Online co-op',
       here,
@@ -440,12 +465,18 @@ function connection(state: Status) {
     if (guest()) {
       room?.send({ kind: 'outfit', outfit: progress.outfits.moon })
       if (menu && !won) room?.send({ kind: 'command', command: 'pause' })
-    } else sync()
+    } else {
+      ack = 0
+      sync()
+    }
     toast('Connected · You are ' + name(local()), 2100)
   } else {
     clearInput()
     partnerPaused = false
-    if (hadPartner) {
+    if (state === 'occupied' || state === 'moved') {
+      hadPartner = false
+      invite()
+    } else if (hadPartner) {
       // A short lease renewal freezes both simulations without flashing a modal.
       const wait = () => {
         if (!room || connected()) return
@@ -459,7 +490,7 @@ function connection(state: Status) {
         )
       }
       absenceTimer = window.setTimeout(wait, 650)
-    } else if (menu === 'invite' && (state !== 'waiting' || (!guest() && link === ''))) invite()
+    } else if (menu === 'invite' && (state !== 'waiting' || guest() || link === '')) invite()
     else if (state === 'waiting' && menu === 'invite' && dialog.querySelector('.waiting'))
       html('.waiting', 'Waiting for Moon…')
   }

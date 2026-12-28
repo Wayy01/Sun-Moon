@@ -9,6 +9,11 @@ function rooms(server: ViteDevServer | PreviewServer) {
   })
 }
 export default defineConfig({
+  define: {
+    'import.meta.env.SHARED_RELAY': JSON.stringify(
+      Boolean(process.env.REDIS_URL || process.env.VITE_ROOM_TRANSPORT === 'relay'),
+    ),
+  },
   plugins: [{ name: 'sun-moon-rooms', configureServer: rooms, configurePreviewServer: rooms }],
   server: {
     port: 5274,

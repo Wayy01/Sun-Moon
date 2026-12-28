@@ -68,3 +68,39 @@ it.runIf(process.env.TEST_REDIS_URL)(
     await pair(await listen(process.env.TEST_REDIS_URL), await listen(process.env.TEST_REDIS_URL))
   },
 )
+
+async function moveGuest(a: string, b: string) {
+  const key = randomBytes(16).toString('hex')
+  const sun = dial(a, 'sun', key)
+  expect(await read(sun)).toBe('ready')
+  const joined = read(sun)
+  const phone = dial(b, 'moon', key)
+  expect(await read(phone)).toBe('ready')
+  expect(await joined).toBe('joined')
+  const [code, reason] = await once(dial(a, 'moon', key), 'close')
+  expect(code).toBe(4003)
+  const transfer = key + ':' + reason.toString()
+  // A transfer is only valid for the Moon connection it was offered for.
+  expect((await once(dial(a, 'sun', transfer), 'close'))[0]).toBe(1008)
+  const moved = once(phone, 'close')
+  const switched = read(sun)
+  const laptop = dial(a, 'moon', transfer)
+  expect(await read(laptop)).toBe('ready')
+  expect(await switched).toBe('joined')
+  expect((await moved)[0]).toBe(4004)
+  expect((await once(dial(b, 'moon', transfer), 'close'))[0]).toBe(4003)
+  const input = read(sun)
+  laptop.send('{"kind":"move"}')
+  expect(await input).toBe('{"kind":"move"}')
+  const snapshot = read(laptop)
+  sun.send('{"kind":"snapshot"}')
+  expect(await snapshot).toBe('{"kind":"snapshot"}')
+}
+
+it('moves Moon once on confirmation and rejects a stale handoff', async () => {
+  const url = await listen()
+  await moveGuest(url, url)
+})
+it.runIf(process.env.TEST_REDIS_URL)('moves Moon across two independent relay instances', async () => {
+  await moveGuest(await listen(process.env.TEST_REDIS_URL), await listen(process.env.TEST_REDIS_URL))
+})

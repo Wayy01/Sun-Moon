@@ -5,7 +5,7 @@ A two-player platform adventure for desktop and mobile browsers. Change the time
 ## Play together
 
 1. Open the game and select **Invite**. The person who opens the room plays Sun.
-2. Use **Copy link**, the phone share sheet, or the QR code. Keep the host tab open. The second player takes Moon automatically. The room accepts one person per character.
+2. Use **Copy link**, the phone share sheet, or the QR code. Keep the host tab open. The second player opens the link and taps **Join as Moon**. Opening a link by itself does not reserve a spot.
 3. Jump onto solid bridges. The dashed ones materialize when your partner changes the phase. Stand on grass before a switch if you want to avoid a fall.
 4. Both players must reach the door. The three stars on each level are optional. They unlock outfits in the wardrobe.
 
@@ -13,6 +13,8 @@ A two-player platform adventure for desktop and mobile browsers. Change the time
 | --- | --- | --- | --- |
 | Sun | A / D | W | S calls day |
 | Moon | ← / → | ↑ | ↓ calls night |
+
+Keep the link private. If Moon is already connected in another browser, the new browser can select **Play here instead** to transfer control and disconnect the old tab. The host keeps the level and progress. Reloading a joined guest tab reconnects automatically. Keep Sun’s tab open, since reloading it restarts the level.
 
 Walking into your partner stops you side by side. Jump over each other to switch places.
 
@@ -36,18 +38,21 @@ npm run build
 npm run preview
 ```
 
-The production preview uses [port 4274](http://localhost:4274). Both Vite commands include the WebSocket relay. A static file host can only run local play.
+The production preview uses [port 4274](http://localhost:4274). By default it uses the same direct connections as the deployed game. For an offline LAN preview, run `VITE_ROOM_TRANSPORT=relay npm run build` before `npm run preview`.
 
 ## Deploy on Vercel
 
-1. Import this repository as a Vite project, using its root as the project directory. Keep the default build command `npm run build` and output directory `dist`. Enable Fluid compute.
-2. Connect a managed Redis database supporting TCP, Pub/Sub and Lua using the Storage marketplace, or supply the connection string as the server-only environment variable `REDIS_URL`. Use the provider's `rediss://` TLS URL. Set it separately in each environment that should support online play. Keep the database close to the relay. The included [configuration](vercel.json) uses Frankfurt (`fra1`).
-3. Deploy the **whole repo**, including [the room endpoint](api/room.ts). If you added the variable after deployment, redeploy. Both players must be able to access the same deployment, including any deployment protection.
-4. Open the HTTPS production URL, press **Invite** and open the copied link in a second browser. Check that the room indicator turns green, then call night from the second device and day from the first.
+1. Import this repository as a Vite project. Use the repository root, build command `npm run build` and output directory `dist`.
+2. Open the production HTTPS site and choose **Invite**. Share the link with someone who can access that deployment. Have them tap **Join as Moon**.
+3. Check that both devices show **In room**, then call night from Moon and day from Sun.
 
-**Redis is needed for reliable online play on Vercel.** Each WebSocket can land on a different function instance. Without Redis, only players on the same process can find one another. The Redis relay uses short-lived seat leases and ephemeral messages. It does not store progression or credentials in browser assets. See [Vercel's WebSocket deployment guide](https://vercel.com/docs/functions/websockets) for the connection lifecycle, regional limits and shared state guidance.
+**The default production build needs no Redis or server credentials.** The host and guest find each other through PeerJS Cloud and play over a WebRTC data channel. Both devices need WebRTC and access to PeerJS signaling. Network addresses can be visible to the other player. Local single-device play does not load PeerJS.
 
-The host keeps the game state. The clients renew the connection before the configured five-minute function limit and reconnect after interruptions. A disconnect pauses both characters. Reopening the invitation in the second browser rejoins the current game while Sun remains online. Reloading the host restarts the selected level. Keep invitation links private. Anyone with a link can take an empty seat.
+### Optional WebSocket relay
+
+For networks that block WebRTC, set the server-only environment variable `REDIS_URL` to a managed Redis connection string supporting TCP, Pub/Sub and Lua. Enable Fluid compute and deploy the repository including [the relay endpoint](api/room.ts). The variable must be present at build time and runtime. Rebuild after adding or removing it. The browser receives only a flag selecting the relay. Keep the database close to the function region in [vercel.json](vercel.json).
+
+This mode uses Redis to coordinate WebSockets across function instances. A single-process development server can also relay locally without Redis. Leave `VITE_ROOM_TRANSPORT` unset on Vercel so a build without shared storage uses direct connections.
 
 ## Campaign and saves
 
@@ -64,7 +69,7 @@ Best times, highest star counts, unlocked levels, equipped outfits and sound pre
 ## Implementation
 
 - TypeScript and Canvas 2D with cached, painted scenery, animated characters and a 120 Hz fixed-step simulation. Jump buffering, coyote time, variable jump height and collision handling are in [simulation.ts](src/game/simulation.ts).
-- WebSockets through [relay.ts](server/relay.ts). Sun runs the authoritative simulation. Moon simulates movement locally and replays inputs that Sun has not acknowledged. Both browsers smooth small visual corrections.
+- [WebRTC](src/game/direct.ts) or the [WebSocket relay](server/relay.ts) carries game messages. Sun runs the authoritative simulation. Moon simulates movement locally and replays inputs that Sun has not acknowledged. Both browsers smooth small visual corrections.
 - [Campaign data](src/levels/index.ts), [hero artwork](src/art/characters.ts) and [background art and prompts](docs/ART.md). The instrumental theme and jump, shift and star effects are original Sound generations, encoded as MP3. Audio begins on the first interaction.
 
 ## Verification
@@ -75,6 +80,6 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-The simulation suite plays all 15 levels using inputs alone, collects every star and exercises checkpoint respawns. The relay suite checks room capacity, messages and reconnects. To include its cross-instance test, set `TEST_REDIS_URL` to a disposable Redis database. Set `REDIS_URL` in the test runner environment to also exercise Redis during browser tests.
+The simulation suite plays all 15 levels using inputs alone, collects every star and exercises checkpoint respawns. The relay suite checks room capacity, messages and reconnects. To include its cross-instance tests, set `TEST_REDIS_URL` to a disposable Redis database. Set `REDIS_URL` in the test runner environment to also exercise Redis during browser tests.
 
-Playwright builds the app, starts its own preview on port 4286 and exercises two separate browser contexts, touch controls, rotation, pause, reconnect, level completion and rewards.
+Playwright builds the app, starts its own preview on port 4286 and exercises separate browser contexts, invite previews, device transfers, touch controls, rotation, pause, reconnect, level completion and rewards. The default run uses live PeerJS signaling. Use `VITE_ROOM_TRANSPORT=relay npm run test:e2e` to run against the local relay without internet access.

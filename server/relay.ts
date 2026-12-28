@@ -3,6 +3,27 @@ import type { Server } from 'node:http'
 import { WebSocketServer, WebSocket } from 'ws'
 import { Redis } from 'ioredis'
 
+// A confirmed handoff names exactly the lease the guest was warned about.
+// A delayed confirmation must never displace a newer connection.
+const claim = `
+  local current = redis.call('get', KEYS[1])
+  if current and current ~= ARGV[2] then return current end
+  redis.call('set', KEYS[1], ARGV[1], 'EX', 18)
+  if current then redis.call('publish', KEYS[1], 'moved:' .. current) end
+  return ''
+`
+const releaseSeat = `
+  if redis.call('get', KEYS[1]) == ARGV[1] then
+    redis.call('del', KEYS[1])
+    if ARGV[3] == '1' then redis.call('publish', ARGV[2], 'gone') end
+  end
+`
+const deliver = `
+  if redis.call('get', KEYS[1]) == ARGV[1] then
+    redis.call('publish', ARGV[2], ARGV[3])
+  end
+`
+
 // Each socket holds a short renewable lease on one character. In development the
 // two ends share a process. On Vercel Redis routes across function instances.
 export function attachRelay(server: Server, url = process.env.REDIS_URL) {
@@ -18,15 +39,11 @@ export function attachRelay(server: Server, url = process.env.REDIS_URL) {
     }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
   })
-  const occupants = new Map<string, WebSocket>()
+  const occupants = new Map<string, { ws: WebSocket; lease: string }>()
   let pub: Redis | undefined
   let sub: Redis | undefined
   const send = (ws: WebSocket | undefined, data: string) => {
     if (ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < 131072) ws.send(data)
-  }
-  function sendTo(key: string, data: string) {
-    if (pub) void pub.publish(key, data).catch(() => {})
-    else send(occupants.get(key), data)
   }
   wss.on('connection', (ws) => {
     const lease = randomUUID()
@@ -34,6 +51,11 @@ export function attachRelay(server: Server, url = process.env.REDIS_URL) {
       peer = '',
       ready = false,
       alive = true
+    function forward(data: string) {
+      if (occupants.get(key)?.ws !== ws) return
+      if (pub) void pub.eval(deliver, 1, key, lease, peer, data).catch(() => ws.terminate())
+      else send(occupants.get(peer)?.ws, data)
+    }
     let budget = 150,
       refill = Date.now()
     const keepalive = setInterval(() => {
@@ -49,7 +71,7 @@ export function attachRelay(server: Server, url = process.env.REDIS_URL) {
             lease,
           )
           .then((ok) => {
-            if (!ok) ws.terminate()
+            if (!ok) ws.close(4004, 'Moved')
           })
           .catch(() => ws.terminate())
       }
@@ -60,19 +82,11 @@ export function attachRelay(server: Server, url = process.env.REDIS_URL) {
     })
     ws.on('error', () => ws.terminate())
     function release() {
-      if (occupants.get(key) !== ws) return
+      if (occupants.get(key)?.ws !== ws) return
       occupants.delete(key)
-      if (ready) sendTo(peer, 'gone')
       if (sub) void sub.unsubscribe(key).catch(() => {})
-      if (pub)
-        void pub
-          .eval(
-            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end",
-            1,
-            key,
-            lease,
-          )
-          .catch(() => {})
+      if (pub) void pub.eval(releaseSeat, 1, key, lease, peer, ready ? '1' : '0').catch(() => {})
+      else if (ready) send(occupants.get(peer)?.ws, 'gone')
     }
     ws.on('close', () => {
       clearInterval(keepalive)
@@ -85,33 +99,44 @@ export function attachRelay(server: Server, url = process.env.REDIS_URL) {
       if (budget < 0) return ws.close(1008)
       const text = raw.toString()
       if (ready) {
-        if (text[0] === '{') sendTo(peer, text)
+        if (text[0] === '{') forward(text)
         return
       }
-      const match = /^(sun|moon):([a-f0-9]{32})$/.exec(text)
-      if (key || !match) return ws.close(1008)
+      const match = /^(sun|moon):([a-f0-9]{32})(?::([a-f0-9-]{36}))?$/.exec(text)
+      if (key || !match || (match[3] && match[1] !== 'moon')) return ws.close(1008)
       const prefix = 'sunmoon:v1:' + match[2] + ':'
       key = prefix + match[1]
       peer = prefix + (match[1] === 'sun' ? 'moon' : 'sun')
-      if (occupants.has(key)) return ws.close(4003, 'Taken')
-      occupants.set(key, ws)
+      const replace = match[3] || ''
       try {
         if (url) {
           if (!pub || !sub) {
             pub = new Redis(url, { maxRetriesPerRequest: 1, connectTimeout: 4000 })
             sub = pub.duplicate()
             for (const conn of [pub, sub]) conn.on('error', () => {})
-            sub.on('message', (channel, data) => send(occupants.get(channel), data))
+            sub.on('message', (channel, data) => {
+              const current = occupants.get(channel)
+              if (data.startsWith('moved:')) {
+                if (current?.lease === data.slice(6)) current.ws.close(4004, 'Moved')
+              } else send(current?.ws, data)
+            })
           }
-          const ok = await pub.set(key, lease, 'EX', 18, 'NX')
-          if (!ok) return ws.close(4003, 'Taken')
-          if (ws.readyState !== WebSocket.OPEN) return
-          await sub.subscribe(key)
+          const taken = await pub.eval(claim, 1, key, lease, replace)
+          if (taken) return ws.close(4003, String(taken))
+          if (ws.readyState !== WebSocket.OPEN) {
+            await pub.eval(releaseSeat, 1, key, lease, peer, '0')
+            return
+          }
         }
-        if (ws.readyState !== WebSocket.OPEN) return
+        const previous = occupants.get(key)
+        if (!url && previous && previous.lease !== replace) return ws.close(4003, previous.lease)
+        occupants.set(key, { ws, lease })
+        previous?.ws.close(4004, 'Moved')
+        if (sub) await sub.subscribe(key)
+        if (ws.readyState !== WebSocket.OPEN || occupants.get(key)?.ws !== ws) return
         ready = true
         send(ws, 'ready')
-        sendTo(peer, 'joined')
+        forward('joined')
       } catch {
         ws.close(1011, 'Relay unavailable')
       }

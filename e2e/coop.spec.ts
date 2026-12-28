@@ -21,6 +21,7 @@ async function invite(sun: Page, moon: Page) {
   const id = new URL(await link.inputValue()).hash
   await sun.getByRole('button', { name: 'Close', exact: true }).click()
   await moon.goto('/' + id)
+  await moon.getByRole('button', { name: 'Join as Moon' }).click()
   for (const [p, h] of [
     [sun, 'sun'],
     [moon, 'moon'],
@@ -81,11 +82,68 @@ for (const [label, hostPhone, guestPhone] of [
   })
 }
 
+test('an open invite does not take Moon, and a confirmed device switch keeps the game', async ({
+  browser,
+}) => {
+  test.setTimeout(65000)
+  const sun = await player(browser, false)
+  const first = await player(browser, false)
+  const phone = await player(browser, true)
+  try {
+    await sun.goto('/')
+    await sun.locator('#invite').click()
+    const link = sun.getByRole('textbox', { name: 'Invitation link' })
+    await expect(link).toHaveValue(/#join=[0-9a-f]{32}$/)
+    const url = '/' + new URL(await link.inputValue()).hash
+    let connections = 0
+    first.on('websocket', () => connections++)
+    await first.goto(url)
+    await expect(first.getByRole('button', { name: 'Join as Moon' })).toBeVisible()
+    await phone.goto(url)
+    await phone.getByRole('button', { name: 'Join as Moon' }).tap()
+    await expect(phone.locator('#invite')).toHaveText('In room')
+    await expect(sun.locator('dialog')).toBeHidden()
+    expect(connections).toBe(0)
+    await phone.locator('[data-move=shift]').tap()
+    await expect(sun.locator('body')).toHaveAttribute('data-phase', 'night')
+
+    await first.getByRole('button', { name: 'Join as Moon' }).click()
+    const transfer = first.getByRole('button', { name: 'Play here instead' })
+    await expect(transfer).toBeVisible({ timeout: 15000 })
+    await expect(phone.locator('#invite')).toHaveText('In room')
+    await transfer.click()
+    await expect(first.locator('#invite')).toHaveText('In room')
+    await expect(phone.getByText('Moon moved')).toBeVisible()
+    await expect(first.locator('body')).toHaveAttribute('data-phase', 'night')
+    await sun.keyboard.press('s')
+    await expect(first.locator('body')).toHaveAttribute('data-phase', 'day')
+    await phone.reload()
+    await expect(phone.getByRole('button', { name: 'Join as Moon' })).toBeVisible()
+    await first.keyboard.press('ArrowDown')
+    await expect(sun.locator('body')).toHaveAttribute('data-phase', 'night')
+  } finally {
+    await first.close()
+    await phone.close()
+    await sun.close()
+  }
+})
+
 test('simultaneous movement and jump on a rotating phone', async ({ browser, browserName }) => {
   test.skip(browserName !== 'chromium', 'CDP multi-touch driver')
   const sun = await player(browser, false),
     moon = await player(browser, true)
   const states: Update[] = []
+  await sun.exposeFunction('recordSnapshot', (message: string) => states.push(JSON.parse(message)))
+  await sun.addInitScript(() => {
+    const send = RTCDataChannel.prototype.send
+    RTCDataChannel.prototype.send = function (data) {
+      if (typeof data === 'string' && data.startsWith('{"kind":"snapshot"'))
+        (
+          window as Window & typeof globalThis & { recordSnapshot: (data: string) => void }
+        ).recordSnapshot(data)
+      return Reflect.apply(send, this, [data])
+    }
+  })
   sun.on('websocket', (ws) => {
     ws.on('framesent', ({ payload }) => {
       if (String(payload).startsWith('{"kind":"snapshot"')) states.push(JSON.parse(String(payload)))
